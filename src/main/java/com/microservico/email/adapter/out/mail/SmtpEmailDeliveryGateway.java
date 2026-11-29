@@ -30,8 +30,9 @@ public class SmtpEmailDeliveryGateway implements EmailDeliveryGateway {
             message.setSubject(email.getSubject());
             message.setText(email.getBody(), true);
             mailSender.send(mimeMessage);
-            logger.info("E-mail enviado com sucesso para {}", email.getTo());
+            logger.info("E-mail enviado com sucesso");
         } catch (MailException | MessagingException exception) {
+            logger.warn("Falha no envio SMTP");
             throw new EmailDeliveryException(exception);
         }
     }

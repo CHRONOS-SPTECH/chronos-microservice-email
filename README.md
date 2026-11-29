@@ -100,7 +100,7 @@ Para produção, `npm run build` gera os arquivos na pasta `dist`. Configure o s
 
 ### 7. Serviço de e-mail (opcional)
 
-O serviço escuta a porta `8081` por padrão, deixando a porta `8080` livre para a API Chronos. Na raiz do repositório, prepare as configurações locais e inicie RabbitMQ e MailDev:
+O microserviço consome solicitações de envio do RabbitMQ e envia os e-mails via SMTP. Na raiz do repositório, prepare as configurações locais e inicie RabbitMQ e MailDev:
 
 ```powershell
 Copy-Item .env.example .env
@@ -110,8 +110,6 @@ docker compose up -d rabbitmq maildev
 O `.env` configura os containers do Compose. O Spring Boot não carrega esse arquivo automaticamente; defina as variáveis no terminal onde iniciará o serviço. No PowerShell:
 
 ```powershell
-$env:SERVER_PORT = "8081"
-$env:EMAIL_RABBITMQ_ENABLED = "true"
 $env:RABBITMQ_HOST = "localhost"
 $env:RABBITMQ_PORT = "5672"
 $env:RABBITMQ_USERNAME = "guest"
@@ -128,28 +126,75 @@ $env:SPRING_DATASOURCE_PASSWORD = "senha-do-mysql"
 
 Linux ou macOS: defina as mesmas variáveis com `export` e inicie com `./mvnw spring-boot:run`.
 
-O serviço HTTP fica em `http://localhost:8081`; RabbitMQ usa `localhost:5672` (painel em `http://localhost:15672`) e MailDev usa SMTP em `localhost:1025` (caixa de entrada em `http://localhost:1080`). Para executar em outra porta, ajuste `SERVER_PORT`. Configure banco e credenciais apenas por variáveis de ambiente, não no `application.properties`.
+RabbitMQ usa `localhost:5672` (painel em `http://localhost:15672`) e MailDev usa SMTP em `localhost:1025` (caixa de entrada em `http://localhost:1080`). Configure banco e credenciais apenas por variáveis de ambiente, não no `application.properties`.
 
-O Chronos deve configurar `EMAIL_RABBITMQ_ENABLED=true`, `RABBITMQ_HOST`, `RABBITMQ_PORT`, `RABBITMQ_USERNAME` e `RABBITMQ_PASSWORD` no ambiente do microserviço. SMTP pode ser configurado por `SPRING_MAIL_HOST`, `SPRING_MAIL_PORT`, `SPRING_MAIL_USERNAME`, `SPRING_MAIL_PASSWORD` e `EMAIL_FROM`. Os nomes da exchange/fila/roteamento têm padrões documentados no `.env.example` e só precisam ser definidos no Chronos se forem personalizados.
-
-O backend envia uma requisição por destinatário para `POST /sending-email/async`. Exemplo:
-
-```http
-POST http://localhost:8081/sending-email/async
-Content-Type: application/json
-```
+O backend publica uma mensagem por destinatário no exchange e routing key configurados (padrões: `email.exchange` e `email.send`). O microserviço consome a fila `email.send.queue`; também declara a topologia de consumo e a DLQ. SMTP pode ser configurado por `SPRING_MAIL_HOST`, `SPRING_MAIL_PORT`, `SPRING_MAIL_USERNAME`, `SPRING_MAIL_PASSWORD` e `EMAIL_FROM`. O backend deve publicar uma mensagem JSON no formato:
 
 ```json
 {
+  "messageId": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
   "ownerRef": "evento-123",
-  "emailFrom": "remetente@dominio.com",
-  "emailTo": "destinatario@dominio.com",
+  "from": "remetente@dominio.com",
+  "to": "destinatario@dominio.com",
   "subject": "Novo evento: título",
-  "text": "<html><body><h1>Novo evento</h1></body></html>"
+  "body": "<html><body><h1>Novo evento</h1></body></html>"
 }
 ```
 
-Com o RabbitMQ habilitado, o endpoint responde `202 Accepted` após a confirmação da publicação. O campo `text` é enviado como HTML e o endereço do destinatário é validado. O endpoint síncrono `POST /sending-email` continua disponível.
+O campo `body` é enviado como HTML. O `messageId` é obrigatório e deve ser um UUID. Mensagens inválidas são encaminhadas para a DLQ. O microserviço não expõe endpoint HTTP para criar ou publicar solicitações de envio.
+
+### Execução em Docker e integração com o Compose principal
+
+O Dockerfile de produção fica na raiz deste repositório. No projeto de implantação, use o repositório como contexto de build (ajuste o caminho relativo conforme a organização dos diretórios):
+
+```bash
+docker build -t chronos-email:latest -f microservico-email/Dockerfile microservico-email
+```
+
+O estágio final usa Eclipse Temurin JRE 21, roda como UID 10001 e inicia a aplicação com o perfil `prod`. Não existe servidor HTTP nem endpoint de saúde neste serviço; ele não publica porta. O estado deve ser acompanhado pelos logs de inicialização/conexão/consumo e pela contagem de consumidores da fila `email.send.queue` no RabbitMQ. Evite um healthcheck baseado somente em processo, pois ele não confirma que o broker está conectado.
+
+No Compose principal, conecte o serviço à mesma rede privada do RabbitMQ, backend e banco. Configure o RabbitMQ como saudável antes da inicialização (e MySQL conforme o ambiente); o Spring AMQP também tentará restabelecer conexões interrompidas. Exemplo de integração, com placeholders que devem apontar para os nomes reais no Compose:
+
+```yaml
+email-service:
+  build:
+    context: ./microservico-email
+    dockerfile: Dockerfile
+  container_name: chronos-email
+  restart: unless-stopped
+  stop_grace_period: 40s
+  environment:
+    SPRING_PROFILES_ACTIVE: prod
+    SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/msemail?createDatabaseIfNotExist=true
+    SPRING_DATASOURCE_USERNAME: ${EMAIL_DB_USERNAME}
+    SPRING_DATASOURCE_PASSWORD: ${EMAIL_DB_PASSWORD}
+    RABBITMQ_HOST: rabbitmq
+    RABBITMQ_PORT: 5672
+    RABBITMQ_USERNAME: ${RABBITMQ_USERNAME}
+    RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD}
+    SPRING_MAIL_HOST: ${SPRING_MAIL_HOST}
+    SPRING_MAIL_PORT: ${SPRING_MAIL_PORT:-587}
+    SPRING_MAIL_USERNAME: ${SPRING_MAIL_USERNAME}
+    SPRING_MAIL_PASSWORD: ${SPRING_MAIL_PASSWORD}
+    EMAIL_FROM: ${EMAIL_FROM}
+  depends_on:
+    rabbitmq:
+      condition: service_healthy
+    mysql:
+      condition: service_started
+  networks:
+    - chronos-network
+```
+
+O serviço declara a topologia durável usada pelo consumidor: exchange direct `email.exchange`, fila `email.send.queue`, routing key `email.send`, exchange de mensagens mortas `email.dlx` e fila `email.send.dlq`. O produtor backend deve usar os mesmos nomes e o contrato JSON já descrito acima. A aplicação usa acknowledgment automático do Spring: o ACK ocorre quando o método do consumidor termina; falhas que escapam do caso de uso recebem até três retries e, depois, rejeição sem requeue para a DLQ. A exceção SMTP é atualmente registrada como status `ERROR` e persistida pelo caso de uso, que retorna normalmente; portanto, essa falha é ACKada e não é reenviada automaticamente. Mudar esse comportamento exige idempotência para evitar duplicidade de e-mail após falha ambígua.
+
+#### Variáveis do perfil `prod`
+
+O perfil exige configuração explícita de banco (`SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`), SMTP (`SPRING_MAIL_HOST`, `EMAIL_FROM`) e credenciais do broker (`RABBITMQ_USERNAME`, `RABBITMQ_PASSWORD`). O host do RabbitMQ assume `rabbitmq` e a porta `5672`; usuário e senha devem ser próprios da implantação, nunca `guest/guest`. A porta SMTP padrão é `587`; `SPRING_MAIL_USERNAME` e `SPRING_MAIL_PASSWORD` podem ficar vazios para relay sem autenticação. STARTTLS e autenticação ficam ativos por padrão e podem ser ajustados com `SPRING_MAIL_PROPERTIES_MAIL_SMTP_STARTTLS_ENABLE` e `SPRING_MAIL_PROPERTIES_MAIL_SMTP_AUTH`. Os timeouts SMTP são de 10 segundos. Credenciais devem ser injetadas pelo ambiente seguro de deploy/secret manager, sem commit no `.env`.
+
+O `.env.example` documenta valores apenas para desenvolvimento local. O `.env` real está ignorado pelo Git e pelo contexto Docker. No Compose de produção, não publique portas do RabbitMQ nem do serviço de e-mail em interfaces públicas; ambos devem permanecer na rede privada. Para subir manualmente em uma EC2 já preparada, faça o build no host ou publique a imagem em um registry privado, defina as variáveis acima e use `docker compose up -d email-service`. A política `unless-stopped` permite o retorno após reinicialização do Docker/EC2; valide com `docker compose logs -f email-service` e confira o consumidor na fila no broker.
+
+Os testes existentes podem ser executados localmente com `./mvnw test` (Windows: `./mvnw.cmd test`). O teste de contexto usa as dependências reais configuradas e pode precisar de MySQL disponível. Testes de consumo RabbitMQ e envio SMTP exigem serviços locais compatíveis e não são simulados pelos testes unitários existentes.
 
 ---
 
@@ -193,8 +238,7 @@ Tem acesso à dashboard, a alunos, turmas e eventos e a **Controle de Acesso > U
 | --- | --- |
 | A API não inicia por falta de `DB_USERNAME`, `DB_PASSWORD` ou `JWT_SECRET` | Defina as variáveis no mesmo terminal em que executa o `mvnw` |
 | Erro de tabela ou coluna ausente ao iniciar a API | Crie o banco novamente com o script `chronos_db.sql` |
-| Serviço de e-mail responde 503 em `/sending-email/async` | Inicie o RabbitMQ e defina `EMAIL_RABBITMQ_ENABLED=true` no terminal do microserviço |
-| Porta 8080 em uso | A API Chronos usa 8080; o serviço de e-mail usa 8081 por padrão. Ajuste `SERVER_PORT` se necessário |
+| Serviço não consome mensagens | Confira se RabbitMQ está acessível e se exchange, fila e routing key do produtor correspondem à configuração do serviço |
 | Login falha com erro de rede | Verifique se a API está rodando e se `VITE_API_TARGET` aponta para ela |
 | Nenhum perfil aparece após o login | Peça ao Administrador para atribuir um perfil ao usuário |
 | A importação recusa linhas | Confira os nomes de turma, tema e professor e os formatos de data e hora |

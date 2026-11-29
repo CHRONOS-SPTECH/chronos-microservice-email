@@ -7,6 +7,8 @@ import jakarta.validation.Validator;
 import org.springframework.amqp.AmqpRejectAndDontRequeueException;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.json.JsonMapper;
@@ -16,6 +18,8 @@ import java.nio.charset.StandardCharsets;
 @Component
 @ConditionalOnProperty(name = "app.rabbitmq.enabled", havingValue = "true")
 public class SendEmailMessageConsumer {
+
+    private static final Logger logger = LoggerFactory.getLogger(SendEmailMessageConsumer.class);
 
     private final JsonMapper jsonMapper;
     private final Validator validator;
@@ -44,8 +48,10 @@ public class SendEmailMessageConsumer {
             throw new AmqpRejectAndDontRequeueException("Email message failed validation");
         }
 
+        logger.info("Processando solicitação de e-mail messageId={}", message.messageId());
         sendEmailUseCase.execute(new SendEmailCommand(
                 message.ownerRef(), message.from(), message.to(), message.subject(), message.body()
         ));
+        logger.info("Solicitação de e-mail processada messageId={}", message.messageId());
     }
 }
