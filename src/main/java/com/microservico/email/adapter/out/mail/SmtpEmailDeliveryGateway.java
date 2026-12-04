@@ -15,9 +15,11 @@ public class SmtpEmailDeliveryGateway implements EmailDeliveryGateway {
     private static final Logger logger = LoggerFactory.getLogger(SmtpEmailDeliveryGateway.class);
 
     private final JavaMailSender mailSender;
+    private final String configuredFrom;
 
-    public SmtpEmailDeliveryGateway(JavaMailSender mailSender) {
+    public SmtpEmailDeliveryGateway(JavaMailSender mailSender, String configuredFrom) {
         this.mailSender = mailSender;
+        this.configuredFrom = configuredFrom;
     }
 
     @Override
@@ -25,7 +27,7 @@ public class SmtpEmailDeliveryGateway implements EmailDeliveryGateway {
         try {
             var mimeMessage = mailSender.createMimeMessage();
             var message = new MimeMessageHelper(mimeMessage, "UTF-8");
-            message.setFrom(email.getFrom());
+            message.setFrom(configuredFrom == null || configuredFrom.isBlank() ? email.getFrom() : configuredFrom);
             message.setTo(email.getTo());
             message.setSubject(email.getSubject());
             message.setText(email.getBody(), true);

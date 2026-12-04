@@ -9,8 +9,11 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 import java.time.LocalDateTime;
+import java.util.UUID;
 
 @Entity
 @Table(name = "TB_EMAIL")
@@ -20,6 +23,9 @@ public class EmailEntity {
     @GeneratedValue(strategy = GenerationType.AUTO)
     @Column(name = "email_id")
     private Long id;
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    @Column(name = "message_id", unique = true, length = 36)
+    private UUID messageId;
     private String ownerRef;
     private String emailFrom;
     private String emailTo;
@@ -34,6 +40,7 @@ public class EmailEntity {
     }
 
     public Long getId() { return id; }
+    public UUID getMessageId() { return messageId; }
     public String getOwnerRef() { return ownerRef; }
     public String getEmailFrom() { return emailFrom; }
     public String getEmailTo() { return emailTo; }
@@ -43,6 +50,7 @@ public class EmailEntity {
     public EmailStatus getStatusEmail() { return statusEmail; }
 
     public void setId(Long id) { this.id = id; }
+    public void setMessageId(UUID messageId) { this.messageId = messageId; }
     public void setOwnerRef(String ownerRef) { this.ownerRef = ownerRef; }
     public void setEmailFrom(String emailFrom) { this.emailFrom = emailFrom; }
     public void setEmailTo(String emailTo) { this.emailTo = emailTo; }

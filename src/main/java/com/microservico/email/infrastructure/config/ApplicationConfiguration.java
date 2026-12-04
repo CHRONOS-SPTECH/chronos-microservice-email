@@ -10,6 +10,7 @@ import com.microservico.email.application.service.SendEmailService;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.beans.factory.annotation.Value;
 
 import java.time.Clock;
 
@@ -22,8 +23,8 @@ public class ApplicationConfiguration {
     }
 
     @Bean
-    EmailDeliveryGateway emailDeliveryGateway(JavaMailSender mailSender) {
-        return new SmtpEmailDeliveryGateway(mailSender);
+    EmailDeliveryGateway emailDeliveryGateway(JavaMailSender mailSender, @Value("${app.mail.from:}") String configuredFrom) {
+        return new SmtpEmailDeliveryGateway(mailSender, configuredFrom);
     }
 
     @Bean

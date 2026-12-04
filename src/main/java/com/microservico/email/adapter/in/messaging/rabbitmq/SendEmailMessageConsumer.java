@@ -50,7 +50,7 @@ public class SendEmailMessageConsumer {
 
         logger.info("Processando solicitação de e-mail messageId={}", message.messageId());
         sendEmailUseCase.execute(new SendEmailCommand(
-                message.ownerRef(), message.from(), message.to(), message.subject(), message.body()
+                message.messageId(), message.ownerRef(), message.from(), message.to(), message.subject(), message.body()
         ));
         logger.info("Solicitação de e-mail processada messageId={}", message.messageId());
     }

@@ -1,10 +1,12 @@
 package com.microservico.email.domain.model;
 
 import java.time.LocalDateTime;
+import java.util.UUID;
 
 public final class Email {
 
     private final Long id;
+    private final UUID messageId;
     private final String ownerRef;
     private final String from;
     private final String to;
@@ -13,9 +15,10 @@ public final class Email {
     private LocalDateTime sentAt;
     private EmailStatus status;
 
-    private Email(Long id, String ownerRef, String from, String to, String subject, String body,
+    private Email(Long id, UUID messageId, String ownerRef, String from, String to, String subject, String body,
                   LocalDateTime sentAt, EmailStatus status) {
         this.id = id;
+        this.messageId = messageId;
         this.ownerRef = ownerRef;
         this.from = from;
         this.to = to;
@@ -25,13 +28,18 @@ public final class Email {
         this.status = status;
     }
 
-    public static Email create(String ownerRef, String from, String to, String subject, String body) {
-        return new Email(null, ownerRef, from, to, subject, body, null, null);
+    public static Email create(UUID messageId, String ownerRef, String from, String to, String subject, String body) {
+        return new Email(null, messageId, ownerRef, from, to, subject, body, null, EmailStatus.PROCESSING);
     }
 
-    public static Email reconstitute(Long id, String ownerRef, String from, String to, String subject, String body,
+    public static Email reconstitute(Long id, UUID messageId, String ownerRef, String from, String to, String subject, String body,
                                      LocalDateTime sentAt, EmailStatus status) {
-        return new Email(id, ownerRef, from, to, subject, body, sentAt, status);
+        return new Email(id, messageId, ownerRef, from, to, subject, body, sentAt, status);
+    }
+
+    public void markAsProcessing(LocalDateTime startedAt) {
+        this.sentAt = startedAt;
+        this.status = EmailStatus.PROCESSING;
     }
 
     public void markAsSent(LocalDateTime sentAt) {
@@ -45,6 +53,7 @@ public final class Email {
     }
 
     public Long getId() { return id; }
+    public UUID getMessageId() { return messageId; }
     public String getOwnerRef() { return ownerRef; }
     public String getFrom() { return from; }
     public String getTo() { return to; }

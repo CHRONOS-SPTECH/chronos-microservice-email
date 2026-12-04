@@ -11,9 +11,14 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class SendEmailServiceTest {
 
@@ -21,36 +26,104 @@ class SendEmailServiceTest {
 
     @Test
     void marksEmailAsSentWhenGatewayDeliversIt() {
+        var repository = new InMemoryEmailRepository();
         var persistedEmail = new AtomicReference<Email>();
-        EmailRepository repository = email -> {
-            persistedEmail.set(email);
-            return Email.reconstitute(1L, email.getOwnerRef(), email.getFrom(), email.getTo(), email.getSubject(),
-                    email.getBody(), email.getSentAt(), email.getStatus());
-        };
+        var command = command();
         var service = new SendEmailService(email -> { }, repository, CLOCK);
 
-        var result = service.execute(command());
+        var result = service.execute(command);
 
         assertEquals(EmailStatus.SENT, result.getStatus());
         assertEquals(LocalDateTime.of(2026, 9, 16, 12, 0), result.getSentAt());
+        persistedEmail.set(repository.findByMessageId(command.messageId()).orElseThrow());
         assertEquals(EmailStatus.SENT, persistedEmail.get().getStatus());
     }
 
     @Test
-    void recordsFailureWhenGatewayCannotDeliverEmail() {
+    void recordsFailureAndPropagatesItForBoundedRabbitRetry() {
+        var repository = new InMemoryEmailRepository();
         var service = new SendEmailService(
                 email -> { throw new EmailDeliveryException(new RuntimeException("SMTP unavailable")); },
-                email -> email,
+                repository,
                 CLOCK
         );
+        var command = command();
 
-        var result = service.execute(command());
+        assertThrows(EmailDeliveryException.class, () -> service.execute(command));
 
+        var result = repository.findByMessageId(command.messageId()).orElseThrow();
         assertEquals(EmailStatus.ERROR, result.getStatus());
         assertEquals(LocalDateTime.of(2026, 9, 16, 12, 0), result.getSentAt());
     }
 
+    @Test
+    void duplicateMessageIdDoesNotSendTheEmailAgain() {
+        var repository = new InMemoryEmailRepository();
+        var sends = new java.util.concurrent.atomic.AtomicInteger();
+        var service = new SendEmailService(email -> sends.incrementAndGet(), repository, CLOCK);
+        var command = command();
+
+        service.execute(command);
+        service.execute(command);
+
+        assertEquals(1, sends.get());
+    }
+
+    @Test
+    void retriesMessageAfterPersistedSmtpFailure() {
+        var repository = new InMemoryEmailRepository();
+        var sends = new java.util.concurrent.atomic.AtomicInteger();
+        var service = new SendEmailService(email -> {
+            if (sends.getAndIncrement() == 0) throw new EmailDeliveryException(new RuntimeException("temporary SMTP failure"));
+        }, repository, CLOCK);
+        var command = command();
+
+        assertThrows(EmailDeliveryException.class, () -> service.execute(command));
+        var retried = service.execute(command);
+
+        assertEquals(2, sends.get());
+        assertEquals(EmailStatus.SENT, retried.getStatus());
+    }
+
     private SendEmailCommand command() {
-        return new SendEmailCommand("account-1", "from@example.com", "to@example.com", "Subject", "Body");
+        return new SendEmailCommand(UUID.randomUUID(), "account-1", "from@example.com", "to@example.com", "Subject", "Body");
+    }
+
+    private static final class InMemoryEmailRepository implements EmailRepository {
+        private final Map<UUID, Email> emails = new HashMap<>();
+
+        @Override
+        public Email save(Email email) {
+            emails.put(email.getMessageId(), email);
+            return email;
+        }
+
+        @Override
+        public Optional<Email> saveIfAbsent(Email email) {
+            var existing = emails.putIfAbsent(email.getMessageId(), email);
+            return existing == null ? Optional.of(email) : Optional.empty();
+        }
+
+        @Override
+        public Optional<Email> findByMessageId(UUID messageId) {
+            return Optional.ofNullable(emails.get(messageId));
+        }
+
+        @Override
+        public boolean claimRetry(UUID messageId, LocalDateTime claimedAt) {
+            var email = emails.get(messageId);
+            if (email == null || email.getStatus() != EmailStatus.ERROR) return false;
+            email.markAsProcessing(claimedAt);
+            return true;
+        }
+
+        @Override
+        public boolean claimStaleProcessing(UUID messageId, LocalDateTime staleBefore, LocalDateTime claimedAt) {
+            var email = emails.get(messageId);
+            if (email == null || email.getStatus() != EmailStatus.PROCESSING || email.getSentAt() == null
+                    || !email.getSentAt().isBefore(staleBefore)) return false;
+            email.markAsProcessing(claimedAt);
+            return true;
+        }
     }
 }

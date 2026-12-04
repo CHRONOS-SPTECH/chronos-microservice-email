@@ -135,15 +135,15 @@ SendEmailMessageConsumer → SendEmailUseCase / SendEmailService
         └── EmailRepository → JpaEmailRepository → Spring Data JPA → TB_EMAIL
 ```
 
-Se o SMTP falhar, o adaptador lança `EmailDeliveryException`. O caso de uso registra o estado `ERROR` e ainda persiste o histórico do envio. Falhas de banco não são ocultadas.
+O serviço reserva `messageId` com restrição única e persiste `PROCESSING` antes do SMTP. Em sucesso, atualiza para `SENT`. Falhas SMTP atualizam para `ERROR` e propagam a exceção para as tentativas limitadas do listener. O estado `ERROR` pode ser reivindicado atomicamente por uma tentativa posterior; registros `PROCESSING` sem atualização por dois minutos podem ser retomados.
 
 ## Consumo de mensagens RabbitMQ
 
 O microserviço atua somente como consumidor: não expõe endpoints para solicitar envios nem publica mensagens na fila. O sistema produtor publica uma mensagem JSON com `messageId`, `ownerRef`, `from`, `to`, `subject` e `body`. O consumidor valida o conteúdo e chama `SendEmailUseCase`; mensagens malformadas ou rejeitadas vão para `email.send.dlq` sem requeue infinito. A topologia (exchange, fila, binding e DLQ) é declarada pelo serviço para garantir que a fila consumida exista.
 
-A integração é habilitada por padrão (`EMAIL_RABBITMQ_ENABLED=true`); configure `RABBITMQ_HOST`, `RABBITMQ_PORT`, `RABBITMQ_USERNAME` e `RABBITMQ_PASSWORD`. Falhas que escapam do caso de uso recebem até três tentativas com espera crescente; mensagens ainda não processadas vão para a DLQ. Uma falha SMTP segue o comportamento existente: fica registrada como `ERROR`, sem tentativa automática adicional. As credenciais `guest` do padrão local não devem ser usadas em produção; restrinja o acesso ao broker e configure TLS na infraestrutura de produção.
+A integração é habilitada por padrão (`EMAIL_RABBITMQ_ENABLED=true`); configure `SPRING_RABBITMQ_HOST`, `SPRING_RABBITMQ_PORT`, `SPRING_RABBITMQ_USERNAME` e `SPRING_RABBITMQ_PASSWORD`. Os aliases `RABBITMQ_*` permanecem aceitos. Falhas transitórias recebem até quatro tentativas totais com espera crescente; mensagens ainda não processadas vão para a DLQ. As credenciais `guest` do padrão local não devem ser usadas em produção; restrinja o acesso ao broker e configure TLS na infraestrutura de produção.
 
-O processamento de fila é ao menos uma vez: uma interrupção entre o envio SMTP e o ACK pode ocasionar duplicidade. O `messageId` permite rastrear a mensagem, mas idempotência durável exige persistir e deduplicar esse identificador; isso não foi incluído neste fluxo básico.
+O banco deduplica `messageId` já processados e impede o envio simultâneo de duplicatas. O SMTP não participa da transação do banco: uma queda após o servidor SMTP aceitar a mensagem e antes de persistir `SENT` pode ocasionar novo envio quando o processamento abandonado for retomado. Não há garantia absoluta de exatamente uma vez.
 
 ## Testes
 

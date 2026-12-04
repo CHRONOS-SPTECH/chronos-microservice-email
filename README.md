@@ -128,7 +128,7 @@ Linux ou macOS: defina as mesmas variáveis com `export` e inicie com `./mvnw sp
 
 RabbitMQ usa `localhost:5672` (painel em `http://localhost:15672`) e MailDev usa SMTP em `localhost:1025` (caixa de entrada em `http://localhost:1080`). Configure banco e credenciais apenas por variáveis de ambiente, não no `application.properties`.
 
-O backend publica uma mensagem por destinatário no exchange e routing key configurados (padrões: `email.exchange` e `email.send`). O microserviço consome a fila `email.send.queue`; também declara a topologia de consumo e a DLQ. SMTP pode ser configurado por `SPRING_MAIL_HOST`, `SPRING_MAIL_PORT`, `SPRING_MAIL_USERNAME`, `SPRING_MAIL_PASSWORD` e `EMAIL_FROM`. O backend deve publicar uma mensagem JSON no formato:
+O backend publica uma mensagem por destinatário no exchange e routing key configurados (padrões: `email.exchange` e `email.send`). O microserviço consome a fila `email.send.queue`; também declara a topologia de consumo e a DLQ. SMTP aceita `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD` e `SMTP_FROM`; também mantém compatibilidade com os nomes legados `SPRING_MAIL_*` e `EMAIL_FROM`. Quando `SMTP_FROM`/`EMAIL_FROM` estiver definido, esse remetente configurado prevalece sobre o `from` da mensagem; sem ele, o campo do contrato é usado. O backend deve publicar uma mensagem JSON no formato:
 
 ```json
 {
@@ -151,7 +151,7 @@ O Dockerfile de produção fica na raiz deste repositório. No projeto de implan
 docker build -t chronos-email:latest -f microservico-email/Dockerfile microservico-email
 ```
 
-O estágio final usa Eclipse Temurin JRE 21, roda como UID 10001 e inicia a aplicação com o perfil `prod`. Não existe servidor HTTP nem endpoint de saúde neste serviço; ele não publica porta. O estado deve ser acompanhado pelos logs de inicialização/conexão/consumo e pela contagem de consumidores da fila `email.send.queue` no RabbitMQ. Evite um healthcheck baseado somente em processo, pois ele não confirma que o broker está conectado.
+O estágio final usa Eclipse Temurin JRE 21, roda como UID 10001, limita o heap a 65% da memória do container e inicia a aplicação com o perfil `prod`. O serviço oferece `GET /actuator/health` na porta interna 8081, expondo somente o status. A imagem executa esse endpoint em seu próprio Docker HEALTHCHECK, sem publicar a porta. O estado também pode ser acompanhado pelos logs de inicialização/conexão/consumo e pela contagem de consumidores da fila `email.send.queue` no RabbitMQ.
 
 No Compose principal, conecte o serviço à mesma rede privada do RabbitMQ, backend e banco. Configure o RabbitMQ como saudável antes da inicialização (e MySQL conforme o ambiente); o Spring AMQP também tentará restabelecer conexões interrompidas. Exemplo de integração, com placeholders que devem apontar para os nomes reais no Compose:
 
@@ -168,14 +168,14 @@ email-service:
     SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/msemail?createDatabaseIfNotExist=true
     SPRING_DATASOURCE_USERNAME: ${EMAIL_DB_USERNAME}
     SPRING_DATASOURCE_PASSWORD: ${EMAIL_DB_PASSWORD}
-    RABBITMQ_HOST: rabbitmq
-    RABBITMQ_PORT: 5672
-    RABBITMQ_USERNAME: ${RABBITMQ_USERNAME}
-    RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD}
-    SPRING_MAIL_HOST: ${SPRING_MAIL_HOST}
-    SPRING_MAIL_PORT: ${SPRING_MAIL_PORT:-587}
-    SPRING_MAIL_USERNAME: ${SPRING_MAIL_USERNAME}
-    SPRING_MAIL_PASSWORD: ${SPRING_MAIL_PASSWORD}
+    SPRING_RABBITMQ_HOST: rabbitmq
+    SPRING_RABBITMQ_PORT: 5672
+    SPRING_RABBITMQ_USERNAME: ${RABBITMQ_USERNAME}
+    SPRING_RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD}
+    SMTP_HOST: ${SPRING_MAIL_HOST}
+    SMTP_PORT: ${SPRING_MAIL_PORT:-587}
+    SMTP_USERNAME: ${SPRING_MAIL_USERNAME}
+    SMTP_PASSWORD: ${SPRING_MAIL_PASSWORD}
     EMAIL_FROM: ${EMAIL_FROM}
   depends_on:
     rabbitmq:
@@ -186,15 +186,15 @@ email-service:
     - chronos-network
 ```
 
-O serviço declara a topologia durável usada pelo consumidor: exchange direct `email.exchange`, fila `email.send.queue`, routing key `email.send`, exchange de mensagens mortas `email.dlx` e fila `email.send.dlq`. O produtor backend deve usar os mesmos nomes e o contrato JSON já descrito acima. A aplicação usa acknowledgment automático do Spring: o ACK ocorre quando o método do consumidor termina; falhas que escapam do caso de uso recebem até três retries e, depois, rejeição sem requeue para a DLQ. A exceção SMTP é atualmente registrada como status `ERROR` e persistida pelo caso de uso, que retorna normalmente; portanto, essa falha é ACKada e não é reenviada automaticamente. Mudar esse comportamento exige idempotência para evitar duplicidade de e-mail após falha ambígua.
+O serviço declara a topologia durável usada pelo consumidor: exchange direct `email.exchange`, fila `email.send.queue`, routing key `email.send`, exchange de mensagens mortas `email.dlx` e fila `email.send.dlq`. O produtor backend deve usar os mesmos nomes e o contrato JSON já descrito acima. A aplicação usa acknowledgment automático do Spring: o ACK ocorre quando o método do consumidor termina. Falhas transitórias, inclusive SMTP, recebem até quatro tentativas totais com espera crescente e depois são rejeitadas sem requeue para a DLQ. Mensagens inválidas também vão diretamente para a DLQ. O `messageId` é salvo com índice único e a linha passa por `PROCESSING`, `SENT` ou `ERROR`: duplicatas já enviadas são ACKadas sem novo envio; falhas podem ser tentadas novamente. Um processamento `PROCESSING` abandonado pode ser retomado depois de dois minutos. SMTP não oferece idempotência nem confirmação transacional: uma queda durante a entrega pode ainda produzir incerteza ou duplicidade na retomada.
 
 #### Variáveis do perfil `prod`
 
-O perfil exige configuração explícita de banco (`SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`), SMTP (`SPRING_MAIL_HOST`, `EMAIL_FROM`) e credenciais do broker (`RABBITMQ_USERNAME`, `RABBITMQ_PASSWORD`). O host do RabbitMQ assume `rabbitmq` e a porta `5672`; usuário e senha devem ser próprios da implantação, nunca `guest/guest`. A porta SMTP padrão é `587`; `SPRING_MAIL_USERNAME` e `SPRING_MAIL_PASSWORD` podem ficar vazios para relay sem autenticação. STARTTLS e autenticação ficam ativos por padrão e podem ser ajustados com `SPRING_MAIL_PROPERTIES_MAIL_SMTP_STARTTLS_ENABLE` e `SPRING_MAIL_PROPERTIES_MAIL_SMTP_AUTH`. Os timeouts SMTP são de 10 segundos. Credenciais devem ser injetadas pelo ambiente seguro de deploy/secret manager, sem commit no `.env`.
+O perfil exige configuração explícita de banco (`SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`), host/remetente SMTP e credenciais do broker. Aceita `SPRING_RABBITMQ_HOST`, `SPRING_RABBITMQ_PORT`, `SPRING_RABBITMQ_USERNAME` e `SPRING_RABBITMQ_PASSWORD`, além do legado `RABBITMQ_*`. SMTP aceita `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM` e mantém `SPRING_MAIL_*`/`EMAIL_FROM`. O host do RabbitMQ assume `rabbitmq` e a porta `5672`; usuário e senha devem ser próprios da implantação, nunca `guest/guest`. A porta SMTP padrão é `587`; usuário e senha podem ficar vazios para relay sem autenticação. STARTTLS e autenticação ficam ativos por padrão. Os timeouts SMTP são de 10 segundos. Credenciais devem ser injetadas pelo ambiente seguro de deploy/secret manager, sem commit no `.env`.
 
-O `.env.example` documenta valores apenas para desenvolvimento local. O `.env` real está ignorado pelo Git e pelo contexto Docker. No Compose de produção, não publique portas do RabbitMQ nem do serviço de e-mail em interfaces públicas; ambos devem permanecer na rede privada. Para subir manualmente em uma EC2 já preparada, faça o build no host ou publique a imagem em um registry privado, defina as variáveis acima e use `docker compose up -d email-service`. A política `unless-stopped` permite o retorno após reinicialização do Docker/EC2; valide com `docker compose logs -f email-service` e confira o consumidor na fila no broker.
+O `.env.example` documenta valores apenas para desenvolvimento local. `ddl-auto=update` adiciona a coluna nullable `message_id` e seu índice único à tabela existente, sem apagar linhas ou dados; ainda assim, faça backup e revise a mudança de schema antes do deploy. Depois de alinhar o schema, considere `ddl-auto=validate` e migrações SQL versionadas. O `.env` real está ignorado pelo Git e pelo contexto Docker. No Compose de produção, não publique portas do RabbitMQ nem do serviço de e-mail em interfaces públicas; ambos devem permanecer na rede privada. Para subir manualmente em uma EC2 já preparada, faça o build no host ou publique a imagem em um registry privado, defina as variáveis acima e use `docker compose up -d email-service`. A política `unless-stopped` permite o retorno após reinicialização do Docker/EC2; valide com `docker compose logs -f email-service` e confira o consumidor na fila no broker.
 
-Os testes existentes podem ser executados localmente com `./mvnw test` (Windows: `./mvnw.cmd test`). O teste de contexto usa as dependências reais configuradas e pode precisar de MySQL disponível. Testes de consumo RabbitMQ e envio SMTP exigem serviços locais compatíveis e não são simulados pelos testes unitários existentes.
+Os testes existentes podem ser executados localmente com `./mvnw test` (Windows: `./mvnw.cmd test`). O teste de contexto usa H2 em memória; os testes de consumo RabbitMQ e envio SMTP ainda exigem serviços de integração e não são simulados pela suíte unitária.
 
 ---
 
