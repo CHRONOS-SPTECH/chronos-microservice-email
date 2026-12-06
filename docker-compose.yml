@@ -1,9 +1,7 @@
-version: "3.8"
-
 services:
   rabbitmq:
     image: rabbitmq:3.11-management
-    container_name: rabbitmq
+    profiles: ["standalone"]
     ports:
       - "5672:5672"
       - "15672:15672"
@@ -13,7 +11,6 @@ services:
 
   maildev:
     image: maildev/maildev
-    container_name: maildev
     ports:
-      - "1080:1080"  # MailDev web UI
-      - "1025:1025"  # SMTP
+      - "1080:1080" # MailDev web UI
+      - "1025:1025" # SMTP
