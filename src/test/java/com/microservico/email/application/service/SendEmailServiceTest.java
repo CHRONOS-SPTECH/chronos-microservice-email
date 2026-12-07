@@ -43,6 +43,18 @@ class SendEmailServiceTest {
     }
 
     @Test
+    void recordsTimeAfterSuccessfulDelivery() {
+        var repository = new InMemoryEmailRepository();
+        var currentTime = new AtomicReference<>(Instant.parse("2026-09-16T12:00:00Z"));
+        var service = new SendEmailService(email -> currentTime.set(Instant.parse("2026-09-16T12:00:05Z")),
+                repository, new MutableClock(currentTime), PROCESSING_TIMEOUT);
+
+        var result = service.execute(command());
+
+        assertEquals(LocalDateTime.of(2026, 9, 16, 12, 0, 5), result.getSentAt());
+    }
+
+    @Test
     void recordsFailureAndPropagatesItForBoundedRabbitRetry() {
         var repository = new InMemoryEmailRepository();
         var service = new SendEmailService(
@@ -107,6 +119,29 @@ class SendEmailServiceTest {
 
     private SendEmailCommand command() {
         return new SendEmailCommand(UUID.randomUUID(), "account-1", "from@example.com", "to@example.com", "Subject", "Body");
+    }
+
+    private static final class MutableClock extends Clock {
+        private final AtomicReference<Instant> currentTime;
+
+        private MutableClock(AtomicReference<Instant> currentTime) {
+            this.currentTime = currentTime;
+        }
+
+        @Override
+        public ZoneOffset getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(java.time.ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return currentTime.get();
+        }
     }
 
     private static final class InMemoryEmailRepository implements EmailRepository {

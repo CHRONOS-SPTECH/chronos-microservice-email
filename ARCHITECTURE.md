@@ -75,7 +75,7 @@ Contém o vocabulário e o estado do negócio. Não possui anotações de Spring
 | Arquivo | Responsabilidade |
 | --- | --- |
 | `domain/model/Email.java` | Entidade de domínio. Cria um e-mail, registra êxito (`markAsSent`) ou falha (`markAsError`) e expõe seus dados. |
-| `domain/model/EmailStatus.java` | Estados possíveis do processamento: `SENT` e `ERROR`. |
+| `domain/model/EmailStatus.java` | Estados possíveis do processamento: `PROCESSING`, `SENT` e `ERROR`. |
 
 ### Application
 
@@ -135,7 +135,7 @@ SendEmailMessageConsumer → SendEmailUseCase / SendEmailService
         └── EmailRepository → JpaEmailRepository → Spring Data JPA → TB_EMAIL
 ```
 
-O serviço reserva `messageId` com restrição única e persiste `PROCESSING` antes do SMTP. Em sucesso, atualiza para `SENT`. Falhas SMTP atualizam para `ERROR` e propagam a exceção para as tentativas limitadas do listener. O estado `ERROR` pode ser reivindicado atomicamente por uma tentativa posterior; registros `PROCESSING` sem atualização por dois minutos podem ser retomados.
+O serviço reserva `messageId` com restrição única e persiste `PROCESSING` antes do SMTP. Em sucesso, atualiza para `SENT` e registra o horário após o retorno do gateway de entrega. Falhas SMTP atualizam para `ERROR`, registrando o horário da falha, e propagam a exceção para as tentativas limitadas do listener. O campo de horário também marca o início do processamento enquanto o status é `PROCESSING`; esse horário é usado para identificar registros abandonados. O estado `ERROR` pode ser reivindicado atomicamente por uma tentativa posterior; registros `PROCESSING` sem atualização por dois minutos podem ser retomados.
 
 ## Consumo de mensagens RabbitMQ
 

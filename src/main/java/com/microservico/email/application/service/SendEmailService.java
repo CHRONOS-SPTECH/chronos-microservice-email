@@ -61,7 +61,7 @@ public class SendEmailService implements SendEmailUseCase {
         }
         try {
             deliveryGateway.send(email);
-            email.markAsSent(processedAt);
+            email.markAsSent(LocalDateTime.now(clock));
         } catch (EmailDeliveryException exception) {
             email.markAsError(processedAt);
             emailRepository.save(email);
