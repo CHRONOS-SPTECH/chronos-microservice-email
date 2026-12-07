@@ -1,6 +1,7 @@
 package com.microservico.email.application.service;
 
 import com.microservico.email.application.exception.EmailDeliveryException;
+import com.microservico.email.application.exception.EmailMessageIdConflictException;
 import com.microservico.email.application.exception.EmailProcessingInProgressException;
 import com.microservico.email.application.port.in.SendEmailCommand;
 import com.microservico.email.application.port.in.SendEmailUseCase;
@@ -12,6 +13,7 @@ import com.microservico.email.domain.model.EmailStatus;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.Duration;
+import java.util.Objects;
 
 public class SendEmailService implements SendEmailUseCase {
 
@@ -35,6 +37,7 @@ public class SendEmailService implements SendEmailUseCase {
         var processedAt = LocalDateTime.now(clock);
         if (existing.isPresent()) {
             email = existing.get();
+            ensureSamePayload(email, command);
             var claim = claimExisting(email, command.messageId(), processedAt);
             if (claim.isEmpty()) return email;
             email = claim.get();
@@ -50,6 +53,7 @@ public class SendEmailService implements SendEmailUseCase {
             } else {
                 var raced = emailRepository.findByMessageId(command.messageId())
                         .orElseThrow(() -> new IllegalStateException("Could not reserve email messageId"));
+                ensureSamePayload(raced, command);
                 var claim = claimExisting(raced, command.messageId(), processedAt);
                 if (claim.isEmpty()) return raced;
                 email = claim.get();
@@ -65,6 +69,16 @@ public class SendEmailService implements SendEmailUseCase {
         }
 
         return emailRepository.save(email);
+    }
+
+    private void ensureSamePayload(Email email, SendEmailCommand command) {
+        if (!Objects.equals(email.getOwnerRef(), command.ownerRef())
+                || !Objects.equals(email.getFrom(), command.from())
+                || !Objects.equals(email.getTo(), command.to())
+                || !Objects.equals(email.getSubject(), command.subject())
+                || !Objects.equals(email.getBody(), command.body())) {
+            throw new EmailMessageIdConflictException(command.messageId());
+        }
     }
 
     private java.util.Optional<Email> claimExisting(Email email, java.util.UUID messageId, LocalDateTime now) {

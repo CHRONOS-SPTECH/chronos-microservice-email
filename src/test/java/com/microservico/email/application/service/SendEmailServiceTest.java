@@ -1,6 +1,7 @@
 package com.microservico.email.application.service;
 
 import com.microservico.email.application.exception.EmailDeliveryException;
+import com.microservico.email.application.exception.EmailMessageIdConflictException;
 import com.microservico.email.application.port.in.SendEmailCommand;
 import com.microservico.email.application.port.out.EmailRepository;
 import com.microservico.email.domain.model.Email;
@@ -70,6 +71,22 @@ class SendEmailServiceTest {
         service.execute(command);
 
         assertEquals(1, sends.get());
+    }
+
+    @Test
+    void rejectsMessageIdReusedWithDifferentContent() {
+        var repository = new InMemoryEmailRepository();
+        var sends = new java.util.concurrent.atomic.AtomicInteger();
+        var service = new SendEmailService(email -> sends.incrementAndGet(), repository, CLOCK, PROCESSING_TIMEOUT);
+        var original = command();
+        var conflicting = new SendEmailCommand(
+                original.messageId(), original.ownerRef(), original.from(), original.to(), original.subject(), "Different body");
+
+        service.execute(original);
+
+        assertThrows(EmailMessageIdConflictException.class, () -> service.execute(conflicting));
+        assertEquals(1, sends.get());
+        assertEquals(EmailStatus.SENT, repository.findByMessageId(original.messageId()).orElseThrow().getStatus());
     }
 
     @Test

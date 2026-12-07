@@ -1,6 +1,7 @@
 package com.microservico.email.adapter.in.messaging.rabbitmq;
 
 import com.microservico.email.adapter.messaging.rabbitmq.SendEmailMessage;
+import com.microservico.email.application.exception.EmailMessageIdConflictException;
 import com.microservico.email.application.exception.EmailProcessingInProgressException;
 import com.microservico.email.application.port.in.SendEmailCommand;
 import com.microservico.email.application.port.in.SendEmailUseCase;
@@ -67,6 +68,9 @@ public class SendEmailMessageConsumer {
             sendEmailUseCase.execute(new SendEmailCommand(
                     message.messageId(), message.ownerRef(), message.from(), message.to(), message.subject(), message.body()
             ));
+        } catch (EmailMessageIdConflictException exception) {
+            logger.warn("Rejeitando solicitação com conteúdo divergente para messageId={}", message.messageId());
+            throw new AmqpRejectAndDontRequeueException("Email messageId conflicts with existing request", exception);
         } catch (EmailProcessingInProgressException exception) {
             deferUntilProcessingWindowExpires(payload, message.messageId().toString());
             logger.info("Solicitação adiada enquanto outra tentativa processa messageId={}", message.messageId());
