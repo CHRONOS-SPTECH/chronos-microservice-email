@@ -13,6 +13,7 @@ import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.beans.factory.annotation.Value;
 
 import java.time.Clock;
+import java.time.Duration;
 
 @Configuration
 public class ApplicationConfiguration {
@@ -33,7 +34,12 @@ public class ApplicationConfiguration {
     }
 
     @Bean
-    SendEmailUseCase sendEmailUseCase(EmailDeliveryGateway deliveryGateway, EmailRepository repository, Clock clock) {
-        return new SendEmailService(deliveryGateway, repository, clock);
+    SendEmailUseCase sendEmailUseCase(
+            EmailDeliveryGateway deliveryGateway,
+            EmailRepository repository,
+            Clock clock,
+            @Value("${app.email.processing-timeout:2m}") Duration processingTimeout
+    ) {
+        return new SendEmailService(deliveryGateway, repository, clock, processingTimeout);
     }
 }

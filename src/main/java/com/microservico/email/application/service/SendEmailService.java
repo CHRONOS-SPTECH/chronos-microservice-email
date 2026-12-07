@@ -18,11 +18,14 @@ public class SendEmailService implements SendEmailUseCase {
     private final EmailDeliveryGateway deliveryGateway;
     private final EmailRepository emailRepository;
     private final Clock clock;
+    private final Duration processingTimeout;
 
-    public SendEmailService(EmailDeliveryGateway deliveryGateway, EmailRepository emailRepository, Clock clock) {
+    public SendEmailService(EmailDeliveryGateway deliveryGateway, EmailRepository emailRepository, Clock clock,
+                            Duration processingTimeout) {
         this.deliveryGateway = deliveryGateway;
         this.emailRepository = emailRepository;
         this.clock = clock;
+        this.processingTimeout = processingTimeout;
     }
 
     @Override
@@ -67,7 +70,7 @@ public class SendEmailService implements SendEmailUseCase {
     private java.util.Optional<Email> claimExisting(Email email, java.util.UUID messageId, LocalDateTime now) {
         if (email.getStatus() == EmailStatus.SENT) return java.util.Optional.empty();
         if (email.getStatus() == EmailStatus.PROCESSING) {
-            var staleBefore = now.minus(Duration.ofMinutes(2));
+            var staleBefore = now.minus(processingTimeout);
             if (email.getSentAt() == null || email.getSentAt().isAfter(staleBefore)
                     || !emailRepository.claimStaleProcessing(messageId, staleBefore, now)) {
                 throw new EmailProcessingInProgressException();

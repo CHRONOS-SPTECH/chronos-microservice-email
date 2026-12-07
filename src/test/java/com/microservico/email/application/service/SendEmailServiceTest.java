@@ -8,6 +8,7 @@ import com.microservico.email.domain.model.EmailStatus;
 import org.junit.jupiter.api.Test;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -23,13 +24,14 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class SendEmailServiceTest {
 
     private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-09-16T12:00:00Z"), ZoneOffset.UTC);
+    private static final Duration PROCESSING_TIMEOUT = Duration.ofMinutes(2);
 
     @Test
     void marksEmailAsSentWhenGatewayDeliversIt() {
         var repository = new InMemoryEmailRepository();
         var persistedEmail = new AtomicReference<Email>();
         var command = command();
-        var service = new SendEmailService(email -> { }, repository, CLOCK);
+        var service = new SendEmailService(email -> { }, repository, CLOCK, PROCESSING_TIMEOUT);
 
         var result = service.execute(command);
 
@@ -45,7 +47,8 @@ class SendEmailServiceTest {
         var service = new SendEmailService(
                 email -> { throw new EmailDeliveryException(new RuntimeException("SMTP unavailable")); },
                 repository,
-                CLOCK
+                CLOCK,
+                PROCESSING_TIMEOUT
         );
         var command = command();
 
@@ -60,7 +63,7 @@ class SendEmailServiceTest {
     void duplicateMessageIdDoesNotSendTheEmailAgain() {
         var repository = new InMemoryEmailRepository();
         var sends = new java.util.concurrent.atomic.AtomicInteger();
-        var service = new SendEmailService(email -> sends.incrementAndGet(), repository, CLOCK);
+        var service = new SendEmailService(email -> sends.incrementAndGet(), repository, CLOCK, PROCESSING_TIMEOUT);
         var command = command();
 
         service.execute(command);
@@ -75,7 +78,7 @@ class SendEmailServiceTest {
         var sends = new java.util.concurrent.atomic.AtomicInteger();
         var service = new SendEmailService(email -> {
             if (sends.getAndIncrement() == 0) throw new EmailDeliveryException(new RuntimeException("temporary SMTP failure"));
-        }, repository, CLOCK);
+        }, repository, CLOCK, PROCESSING_TIMEOUT);
         var command = command();
 
         assertThrows(EmailDeliveryException.class, () -> service.execute(command));
