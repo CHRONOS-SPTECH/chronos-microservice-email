@@ -1,6 +1,7 @@
 package com.microservico.email.application.service;
 
 import com.microservico.email.application.exception.EmailDeliveryException;
+import com.microservico.email.application.exception.EmailMessageIdConflictException;
 import com.microservico.email.application.port.in.SendEmailCommand;
 import com.microservico.email.application.port.out.EmailRepository;
 import com.microservico.email.domain.model.Email;
@@ -8,6 +9,7 @@ import com.microservico.email.domain.model.EmailStatus;
 import org.junit.jupiter.api.Test;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -23,13 +25,14 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class SendEmailServiceTest {
 
     private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-09-16T12:00:00Z"), ZoneOffset.UTC);
+    private static final Duration PROCESSING_TIMEOUT = Duration.ofMinutes(2);
 
     @Test
     void marksEmailAsSentWhenGatewayDeliversIt() {
         var repository = new InMemoryEmailRepository();
         var persistedEmail = new AtomicReference<Email>();
         var command = command();
-        var service = new SendEmailService(email -> { }, repository, CLOCK);
+        var service = new SendEmailService(email -> { }, repository, CLOCK, PROCESSING_TIMEOUT);
 
         var result = service.execute(command);
 
@@ -40,12 +43,25 @@ class SendEmailServiceTest {
     }
 
     @Test
+    void recordsTimeAfterSuccessfulDelivery() {
+        var repository = new InMemoryEmailRepository();
+        var currentTime = new AtomicReference<>(Instant.parse("2026-09-16T12:00:00Z"));
+        var service = new SendEmailService(email -> currentTime.set(Instant.parse("2026-09-16T12:00:05Z")),
+                repository, new MutableClock(currentTime), PROCESSING_TIMEOUT);
+
+        var result = service.execute(command());
+
+        assertEquals(LocalDateTime.of(2026, 9, 16, 12, 0, 5), result.getSentAt());
+    }
+
+    @Test
     void recordsFailureAndPropagatesItForBoundedRabbitRetry() {
         var repository = new InMemoryEmailRepository();
         var service = new SendEmailService(
                 email -> { throw new EmailDeliveryException(new RuntimeException("SMTP unavailable")); },
                 repository,
-                CLOCK
+                CLOCK,
+                PROCESSING_TIMEOUT
         );
         var command = command();
 
@@ -60,7 +76,7 @@ class SendEmailServiceTest {
     void duplicateMessageIdDoesNotSendTheEmailAgain() {
         var repository = new InMemoryEmailRepository();
         var sends = new java.util.concurrent.atomic.AtomicInteger();
-        var service = new SendEmailService(email -> sends.incrementAndGet(), repository, CLOCK);
+        var service = new SendEmailService(email -> sends.incrementAndGet(), repository, CLOCK, PROCESSING_TIMEOUT);
         var command = command();
 
         service.execute(command);
@@ -70,12 +86,28 @@ class SendEmailServiceTest {
     }
 
     @Test
+    void rejectsMessageIdReusedWithDifferentContent() {
+        var repository = new InMemoryEmailRepository();
+        var sends = new java.util.concurrent.atomic.AtomicInteger();
+        var service = new SendEmailService(email -> sends.incrementAndGet(), repository, CLOCK, PROCESSING_TIMEOUT);
+        var original = command();
+        var conflicting = new SendEmailCommand(
+                original.messageId(), original.ownerRef(), original.from(), original.to(), original.subject(), "Different body");
+
+        service.execute(original);
+
+        assertThrows(EmailMessageIdConflictException.class, () -> service.execute(conflicting));
+        assertEquals(1, sends.get());
+        assertEquals(EmailStatus.SENT, repository.findByMessageId(original.messageId()).orElseThrow().getStatus());
+    }
+
+    @Test
     void retriesMessageAfterPersistedSmtpFailure() {
         var repository = new InMemoryEmailRepository();
         var sends = new java.util.concurrent.atomic.AtomicInteger();
         var service = new SendEmailService(email -> {
             if (sends.getAndIncrement() == 0) throw new EmailDeliveryException(new RuntimeException("temporary SMTP failure"));
-        }, repository, CLOCK);
+        }, repository, CLOCK, PROCESSING_TIMEOUT);
         var command = command();
 
         assertThrows(EmailDeliveryException.class, () -> service.execute(command));
@@ -87,6 +119,29 @@ class SendEmailServiceTest {
 
     private SendEmailCommand command() {
         return new SendEmailCommand(UUID.randomUUID(), "account-1", "from@example.com", "to@example.com", "Subject", "Body");
+    }
+
+    private static final class MutableClock extends Clock {
+        private final AtomicReference<Instant> currentTime;
+
+        private MutableClock(AtomicReference<Instant> currentTime) {
+            this.currentTime = currentTime;
+        }
+
+        @Override
+        public ZoneOffset getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(java.time.ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return currentTime.get();
+        }
     }
 
     private static final class InMemoryEmailRepository implements EmailRepository {

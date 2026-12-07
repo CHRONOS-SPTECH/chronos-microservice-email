@@ -11,6 +11,8 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
+import java.time.Duration;
+
 @Configuration
 @ConditionalOnProperty(name = "app.rabbitmq.enabled", havingValue = "true")
 public class RabbitMqConfiguration {
@@ -40,6 +42,20 @@ public class RabbitMqConfiguration {
     @Bean
     Queue emailDeadLetterQueue(@Value("${app.rabbitmq.dead-letter-queue}") String queue) {
         return QueueBuilder.durable(queue).build();
+    }
+
+    @Bean
+    Queue emailProcessingRetryQueue(
+            @Value("${app.rabbitmq.processing-retry-queue}") String queue,
+            @Value("${app.email.processing-timeout:2m}") Duration processingTimeout,
+            @Value("${app.rabbitmq.exchange}") String exchange,
+            @Value("${app.rabbitmq.routing-key}") String routingKey
+    ) {
+        return QueueBuilder.durable(queue)
+                .withArgument("x-message-ttl", Math.toIntExact(processingTimeout.toMillis()))
+                .deadLetterExchange(exchange)
+                .deadLetterRoutingKey(routingKey)
+                .build();
     }
 
     @Bean

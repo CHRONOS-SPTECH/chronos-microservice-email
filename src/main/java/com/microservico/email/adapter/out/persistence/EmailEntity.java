@@ -30,7 +30,7 @@ public class EmailEntity {
     private String emailFrom;
     private String emailTo;
     private String subject;
-    @Column(columnDefinition = "TEXT")
+    @Column(columnDefinition = "MEDIUMTEXT")
     private String text;
     private LocalDateTime sendDateEmail;
     @Enumerated(EnumType.STRING)
